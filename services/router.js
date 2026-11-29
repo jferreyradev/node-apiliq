@@ -211,7 +211,7 @@ app.use((err, req, res, next) => {
         return next(err);
     }
 
-    const isDevOrAdmin = process.env.NODE_ENV !== 'production' || Boolean(req.get('X-Admin-Key')) || req.isAdmin;
+    const isDevOrAdmin = process.env.NODE_ENV !== 'production' || Boolean(req.isAdmin);
 
     const message = (safeStatusCode >= 500 && !isDevOrAdmin) ?
         'Internal server error' :

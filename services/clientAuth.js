@@ -70,6 +70,17 @@ function verifyJwtHS256(token, secret) {
     }
 }
 
+let warnedMissingJwtSecret = false;
+function resolveJwtSecret(optionsSecret) {
+    if (optionsSecret) return optionsSecret;
+    if (process.env.JWT_SECRET) return process.env.JWT_SECRET;
+    if (!warnedMissingJwtSecret && process.env.NODE_ENV !== 'test') {
+        console.warn('⚠️ [SEGURIDAD] Advertencia: JWT_SECRET no está definido en .env. Se recomienda configurar una clave segura en producción.');
+        warnedMissingJwtSecret = true;
+    }
+    return 'liqsys_secret_jwt_key_2026';
+}
+
 /**
  * Middleware híbrido de autenticación para clientes frontend y usuarios:
  * Permite acceso si se cumple CUALQUIERA de estas condiciones:
@@ -89,7 +100,7 @@ function createClientAuthMiddleware(options = {}) {
 
         const adminKey = options.adminKey ?? process.env.ADMIN_ACCESS_KEY;
         const clientKey = options.clientKey ?? process.env.API_CLIENT_KEY;
-        const jwtSecret = options.jwtSecret ?? (process.env.JWT_SECRET || 'liqsys_secret_jwt_key_2026');
+        const jwtSecret = resolveJwtSecret(options.jwtSecret);
 
         // 1. Si ya fue verificado como admin previamente
         if (req.isAdmin) {

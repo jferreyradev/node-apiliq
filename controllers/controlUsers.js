@@ -4,6 +4,10 @@ const config = require('../config/database');
 const database = require('../services/database');
 const viewCatalog = require('../services/viewCatalog');
 
+function getJwtSecret() {
+    return config.jwtSecretKey || process.env.JWT_SECRET || 'liqsys_secret_jwt_key_2026';
+}
+
 function createJwtHS256(payload, secret, expiresInSeconds = 3600) {
     const header = { alg: 'HS256', typ: 'JWT' };
     const now = Math.floor(Date.now() / 1000);
@@ -51,7 +55,7 @@ async function post(req, res, next) {
     };
 
     try {
-        const secret = config.jwtSecretKey || process.env.JWT_SECRET || 'liqsys_secret_jwt_key_2026';
+        const secret = getJwtSecret();
 
         user.hashedPassword = await bcrypt.hash(req.body.pws, 10);
         await insertUser(user);
@@ -168,7 +172,7 @@ async function login(req, res, next) {
             return res.status(401).json({ error: 'Credenciales inválidas' });
         }
 
-        const secret = config.jwtSecretKey || process.env.JWT_SECRET || 'liqsys_secret_jwt_key_2026';
+        const secret = getJwtSecret();
         const payload = {
             sub: userName,
             userId: idUs,

@@ -847,19 +847,29 @@ async function saveView(req, res, next) {
 
         let configObj = body.config;
 
-        // Opción 1: Armado automático a partir de un SELECT SQL puro
-        if (typeof body.sql === 'string' && /^\s*SELECT\b/i.test(body.sql)) {
-            configObj = viewCatalog.parseSqlToViewConfig(body.sql);
-        } else if (typeof body.query === 'string' && /^\s*SELECT\b/i.test(body.query)) {
-            configObj = viewCatalog.parseSqlToViewConfig(body.query);
-        } else if (body.oracleView) {
-            // Opción 2: Armado automático a partir de una tabla o vista física de Oracle
-            const saved = await viewCatalog.createFromOracleView(viewName, description, body.oracleView);
-            return res.status(200).json({
-                status: 'ok',
-                message: `Vista '${viewName}' generada automáticamente desde '${body.oracleView}' y guardada en API_VIEW_MAPPER`,
-                viewName,
-                config: saved.config
+        try {
+            // Opción 1: Armado automático a partir de un SELECT SQL puro
+            if (typeof body.sql === 'string' && /^\s*SELECT\b/i.test(body.sql)) {
+                configObj = viewCatalog.parseSqlToViewConfig(body.sql);
+            } else if (typeof body.query === 'string' && /^\s*SELECT\b/i.test(body.query)) {
+                configObj = viewCatalog.parseSqlToViewConfig(body.query);
+            } else if (body.oracleView) {
+                // Opción 2: Armado automático a partir de una tabla o vista física de Oracle
+                const saved = await viewCatalog.createFromOracleView(viewName, description, body.oracleView);
+                return res.status(200).json({
+                    status: saved.warning ? 'warning' : 'ok',
+                    message: saved.warning 
+                        ? `Vista '${viewName}' generada y activada en memoria RAM. (Aviso: ${saved.warning})`
+                        : `Vista '${viewName}' generada automáticamente desde '${body.oracleView}' y guardada en API_VIEW_MAPPER`,
+                    warning: saved.warning || undefined,
+                    viewName,
+                    config: saved.config
+                });
+            }
+        } catch (prepErr) {
+            return res.status(400).json({
+                error: prepErr.message || 'Error procesando la consulta SQL o tabla Oracle solicitada',
+                details: prepErr.message
             });
         }
 
@@ -884,11 +894,13 @@ async function saveView(req, res, next) {
             });
         }
 
-
         const saved = await viewCatalog.upsertView(viewName, description, configObj);
         res.status(200).json({
-            status: 'ok',
-            message: `Vista '${viewName}' guardada exitosamente en API_VIEW_MAPPER`,
+            status: saved.warning ? 'warning' : 'ok',
+            message: saved.warning
+                ? `Vista '${viewName}' activada en memoria RAM. (Aviso: ${saved.warning})`
+                : `Vista '${viewName}' guardada exitosamente en API_VIEW_MAPPER`,
+            warning: saved.warning || undefined,
             viewName,
             config: saved.config
         });

@@ -173,6 +173,8 @@ async function upsertView(viewName, description, configObj) {
     const desc = description || `Vista/consulta ${viewName}`;
 
 
+    let dbWarning = null;
+
     try {
         const sql = `
             BEGIN
@@ -229,7 +231,13 @@ async function upsertView(viewName, description, configObj) {
                 }
             } catch (fallbackErr) {
                 if (!fallbackErr.message || (!fallbackErr.message.includes('NJS-047') && !fallbackErr.message.includes('NJS-040'))) {
-                    throw fallbackErr;
+                    // Si la tabla API_VIEW_MAPPER no existe en Oracle (ORA-00942), mantener la vista en memoria RAM y avisar
+                    if (fallbackErr.message && fallbackErr.message.includes('ORA-00942')) {
+                        dbWarning = 'La tabla API_VIEW_MAPPER no existe en la BD Oracle (ORA-00942). Vista activada temporalmente en memoria RAM. Ejecuta scripts/oracle_api_view_mapper.sql en Oracle para persistencia permanente.';
+                        console.warn(`[viewCatalog] Aviso: ${dbWarning}`);
+                    } else {
+                        throw fallbackErr;
+                    }
                 }
             }
         }
@@ -239,7 +247,7 @@ async function upsertView(viewName, description, configObj) {
     const parsed = parsedConfig;
     viewCache.set(viewName, parsed);
 
-    return { success: true, viewName, config: parsed };
+    return { success: true, viewName, config: parsed, warning: dbWarning };
 }
 
 /**

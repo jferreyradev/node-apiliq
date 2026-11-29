@@ -942,6 +942,15 @@ async function refreshViews(req, res, next) {
     }
 }
 
+async function initViewMapper(req, res, next) {
+    try {
+        const result = await viewCatalog.initViewMapperInfrastructure();
+        res.status(200).json(result);
+    } catch (err) {
+        next(err);
+    }
+}
+
 async function seedViewsFromFile(req, res, next) {
     try {
         const result = await viewCatalog.seedViewsFromFile();
@@ -1080,6 +1089,7 @@ module.exports.saveView = saveView;
 module.exports.deleteView = deleteView;
 module.exports.refreshViews = refreshViews;
 module.exports.seedViewsFromFile = seedViewsFromFile;
+module.exports.initViewMapper = initViewMapper;
 module.exports.importViewsJson = importViewsJson;
 module.exports.importProceduresJson = importProceduresJson;
 module.exports.syncProceduresFromOracle = syncProceduresFromOracle;

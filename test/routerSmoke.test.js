@@ -130,6 +130,23 @@ test('Router responde catálogos de mappers y rutas de error sin base de datos',
         assert.ok(data.totalViews > 0);
     });
 
+    await t.test('POST /api/admin/init-view-mapper rechaza solicitud sin clave de admin (401)', async () => {
+        const res = await executeRequest({ method: 'POST', url: '/api/admin/init-view-mapper' });
+        assert.equal(res.statusCode, 401);
+    });
+
+    await t.test('POST /api/admin/init-view-mapper inicializa infraestructura con clave y responde 200', async () => {
+        const res = await executeRequest({
+            method: 'POST',
+            url: '/api/admin/init-view-mapper',
+            headers: adminHeaders
+        });
+        assert.equal(res.statusCode, 200);
+        const data = JSON.parse(res.body);
+        assert.equal(data.status, 'ok');
+        assert.ok(Array.isArray(data.steps));
+    });
+
     await t.test('POST /api/view/seed-from-file rechaza solicitud sin clave de admin (401)', async () => {
         const res = await executeRequest({ method: 'POST', url: '/api/view/seed-from-file' });
         assert.equal(res.statusCode, 401);

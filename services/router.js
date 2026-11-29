@@ -137,6 +137,8 @@ app.route('/admin/pool-status').get(adminAuth.adminAuthMiddleware, adminAuth.adm
 app.route('/view/list').get(clientAuth.clientAuthMiddleware, control.getViews);
 app.route('/view/refresh').post(adminAuth.adminAuthMiddleware, control.refreshViews);
 app.route('/catalog/refresh').post(adminAuth.adminAuthMiddleware, control.refreshViews);
+app.route('/admin/init-view-mapper').post(adminAuth.adminAuthMiddleware, control.initViewMapper);
+app.route('/view/init-table').post(adminAuth.adminAuthMiddleware, control.initViewMapper);
 app.route('/view/save').post(adminAuth.adminAuthMiddleware, control.saveView);
 app.route('/view/upsert').post(adminAuth.adminAuthMiddleware, control.saveView);
 app.route('/view/seed-from-file').post(adminAuth.adminAuthMiddleware, control.seedViewsFromFile);

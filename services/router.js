@@ -7,6 +7,7 @@ const path = require('path');
 
 const files = require('../controllers/files.js');
 const importController = require('../controllers/importController.js');
+const rbacController = require('../controllers/rbacController.js');
 
 const app = new express.Router();
 
@@ -186,6 +187,19 @@ app.route('/import/table-columns/:table').get(adminAuth.adminAuthMiddleware, imp
 app.route('/import/preview').post(adminAuth.adminAuthMiddleware, importController.preview);
 app.route('/import/execute').post(adminAuth.adminAuthMiddleware, importController.execute);
 app.route('/import/direct').post(adminAuth.adminAuthMiddleware, importController.directImport);
+
+// RBAC & Permisos
+app.route('/admin/rbac/data').get(adminAuth.adminAuthMiddleware, rbacController.getRbacData);
+app.route('/admin/rbac/roles').post(adminAuth.adminAuthMiddleware, rbacController.createRole);
+app.route('/admin/rbac/roles/:id')
+    .put(adminAuth.adminAuthMiddleware, rbacController.updateRole)
+    .delete(adminAuth.adminAuthMiddleware, rbacController.deleteRole);
+app.route('/admin/rbac/menus').post(adminAuth.adminAuthMiddleware, rbacController.createMenu);
+app.route('/admin/rbac/menus/:id')
+    .put(adminAuth.adminAuthMiddleware, rbacController.updateMenu)
+    .delete(adminAuth.adminAuthMiddleware, rbacController.deleteMenu);
+app.route('/admin/rbac/permissions').post(adminAuth.adminAuthMiddleware, rbacController.savePermissions);
+app.route('/admin/rbac/users/:id/role').put(adminAuth.adminAuthMiddleware, rbacController.updateUserRole);
 
 app.route('/*')
     .get(control.get)

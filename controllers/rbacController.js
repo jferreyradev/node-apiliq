@@ -21,10 +21,29 @@ async function getRbacData(req, res, next) {
             simpleExecute('SELECT IDUS, DNI, USUARIO, MAIL, IDESTADOUS, ROL, APP FROM US_SUELDO.SG_USUARIO ORDER BY USUARIO ASC')
         ]);
 
+        const roles = (rolesRes.rows || []).map(r => ({
+            ...r,
+            IDROL: Number(r.IDROL),
+            DESCRIPCION: typeof r.DESCRIPCION === 'string' ? r.DESCRIPCION.trim() : r.DESCRIPCION
+        }));
+
+        const menus = (menusRes.rows || []).map(m => ({
+            ...m,
+            IDMENU: Number(m.IDMENU),
+            DESCRIPCION: typeof m.DESCRIPCION === 'string' ? m.DESCRIPCION.trim() : m.DESCRIPCION,
+            PATH: typeof m.PATH === 'string' ? m.PATH.trim() : m.PATH
+        }));
+
+        const roleMenus = (roleMenusRes.rows || []).map(rm => ({
+            ...rm,
+            IDROL: Number(rm.IDROL),
+            IDMENU: Number(rm.IDMENU)
+        }));
+
         return res.status(200).json({
-            roles: rolesRes.rows || [],
-            menus: menusRes.rows || [],
-            roleMenus: roleMenusRes.rows || [],
+            roles,
+            menus,
+            roleMenus,
             users: usersRes.rows || []
         });
     } catch (err) {
@@ -255,7 +274,9 @@ async function savePermissions(req, res, next) {
     let conn;
     try {
         const idRol = parseInt(req.body.idRol, 10);
-        const menuIds = Array.isArray(req.body.menuIds) ? req.body.menuIds.map(m => parseInt(m, 10)).filter(m => !isNaN(m)) : [];
+        const menuIds = Array.isArray(req.body.menuIds)
+            ? [...new Set(req.body.menuIds.map(m => parseInt(m, 10)).filter(m => !isNaN(m)))]
+            : [];
 
         if (isNaN(idRol)) {
             return res.status(400).json({ error: 'ID de rol inválido' });

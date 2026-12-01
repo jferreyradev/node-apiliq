@@ -1313,7 +1313,7 @@ const baseJsonViewMap = {
             ]
         },
         whereFields: {
-            IdRol: "m.IDROL"
+            IdRol: "RM.IDROL"
         }
     },
     roles: {

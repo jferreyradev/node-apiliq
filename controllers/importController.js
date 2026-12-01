@@ -257,10 +257,71 @@ async function getTableColumns(req, res, next) {
     }
 }
 
+/**
+ * POST /api/import/cadena
+ * Importa directamente líneas de texto plano (cadenas de caracteres) a tablas temporales permitidas (ej. TMP_CADENA).
+ * Protegido con clientAuthMiddleware (X-API-Key / Bearer JWT / X-Admin-Key) para uso seguro desde liq-panel.
+ */
+async function importCadena(req, res, next) {
+    try {
+        const rawTable = String(req.body?.tableName || 'TMP_CADENA').trim().toUpperCase();
+        const rawColumn = String(req.body?.columnName || 'CADENA').trim().toUpperCase();
+        const truncate = req.body?.truncate !== false;
+        const atomic = req.body?.atomic !== false;
+        const batchSize = Number(req.body?.batchSize) || 2000;
+
+        if (!/^[A-Z][A-Z0-9_]*$/.test(rawTable)) {
+            return res.status(400).json({ error: `Nombre de tabla inválido: "${rawTable}"` });
+        }
+        if (!/^[A-Z][A-Z0-9_]*$/.test(rawColumn)) {
+            return res.status(400).json({ error: `Nombre de columna inválido: "${rawColumn}"` });
+        }
+
+        // Seguridad: clientes no-admin solo pueden importar en tablas temporales autorizadas (TMP_*)
+        const extraAllowed = (process.env.ALLOWED_CADENA_TABLES || '')
+            .split(',')
+            .map(t => t.trim().toUpperCase())
+            .filter(Boolean);
+        const isAllowedTempTable = rawTable.startsWith('TMP_') || extraAllowed.includes(rawTable);
+
+        if (!req.isAdmin && !isAllowedTempTable) {
+            return res.status(403).json({
+                error: `La tabla "${rawTable}" no está habilitada para carga directa desde el panel. Solo se permiten tablas temporales (TMP_*).`
+            });
+        }
+
+        let lines = [];
+        if (Array.isArray(req.body?.lines)) {
+            lines = req.body.lines.map(l => String(l ?? '')).filter(l => l.trim().length > 0);
+        } else if (typeof req.body?.content === 'string') {
+            lines = req.body.content.split(/\r?\n/).filter(l => l.trim().length > 0);
+        }
+
+        if (lines.length === 0) {
+            return res.status(400).json({ error: 'No se recibieron líneas con datos para importar' });
+        }
+
+        const rows = lines.map(line => ({ [rawColumn]: line }));
+        const result = await tableImporter.executeImport({
+            tableName: rawTable,
+            rows,
+            mapping: { [rawColumn]: rawColumn },
+            truncate: Boolean(truncate),
+            atomic,
+            batchSize
+        });
+
+        res.status(200).json(result);
+    } catch (err) {
+        next(err);
+    }
+}
+
 module.exports = {
     preview,
     execute,
     directImport,
+    importCadena,
     getTables,
     getTableColumns
 };

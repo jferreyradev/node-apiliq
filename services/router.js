@@ -187,6 +187,7 @@ app.route('/import/table-columns/:table').get(adminAuth.adminAuthMiddleware, imp
 app.route('/import/preview').post(adminAuth.adminAuthMiddleware, importController.preview);
 app.route('/import/execute').post(adminAuth.adminAuthMiddleware, importController.execute);
 app.route('/import/direct').post(adminAuth.adminAuthMiddleware, importController.directImport);
+app.route('/import/cadena').post(clientAuth.clientAuthMiddleware, importController.importCadena);
 
 // RBAC & Permisos
 app.route('/admin/rbac/data').get(adminAuth.adminAuthMiddleware, rbacController.getRbacData);

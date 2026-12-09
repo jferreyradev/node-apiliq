@@ -438,6 +438,9 @@ test('Router responde catálogos de mappers y rutas de error sin base de datos',
         const capturedCalls = [];
         database.simpleExecute = async (query, binds) => {
             capturedCalls.push({ query, binds });
+            if (query.includes('INSERT INTO LOGPROC')) {
+                return { outBinds: { outId: [101] } };
+            }
             return { outBinds: undefined };
         };
 
@@ -462,8 +465,12 @@ test('Router responde catálogos de mappers y rutas de error sin base de datos',
             assert.equal(data1.params.vIDGRUPOADIC, 0);
             assert.equal(data1.params.vIDGRUPOREP, 0);
             assert.equal(data1.params.vIDREP, 0);
-            assert.strictEqual(capturedCalls[0].binds.vIDLIQ, 0);
-            assert.ok(capturedCalls[0].binds.vPERIODO instanceof Date);
+            const spCalls1 = capturedCalls.filter(c => c.query.startsWith('BEGIN '));
+            const logCalls1 = capturedCalls.filter(c => c.query.includes('LOGPROC'));
+            assert.strictEqual(spCalls1[0].binds.vIDLIQ, 0);
+            assert.ok(spCalls1[0].binds.vPERIODO instanceof Date);
+            assert.equal(logCalls1.length, 2, 'Debe registrar INSERT y UPDATE en LOGPROC');
+            assert.ok(logCalls1[0].binds.binds.includes('Periodo: 11/2026'));
 
             // Caso 2: Periodo en ISO y IdLiq ausente -> debe resolver vIDLIQ = 0 por defecto
             const res2 = await executeRequest({
@@ -480,14 +487,63 @@ test('Router responde catálogos de mappers y rutas de error sin base de datos',
             assert.equal(res2.statusCode, 200);
             const data2 = JSON.parse(res2.body);
             assert.equal(data2.params.vIDLIQ, 0);
-            assert.strictEqual(capturedCalls[1].binds.vIDLIQ, 0);
-            assert.ok(capturedCalls[1].binds.vPERIODO instanceof Date);
-            assert.equal(capturedCalls[1].binds.vPERIODO.getFullYear(), 2026);
-            assert.equal(capturedCalls[1].binds.vPERIODO.getMonth(), 10);
-            assert.equal(capturedCalls[1].binds.vPERIODO.getDate(), 1);
+            const spCalls2 = capturedCalls.filter(c => c.query.startsWith('BEGIN '));
+            assert.strictEqual(spCalls2[1].binds.vIDLIQ, 0);
+            assert.ok(spCalls2[1].binds.vPERIODO instanceof Date);
+            assert.equal(spCalls2[1].binds.vPERIODO.getFullYear(), 2026);
+            assert.equal(spCalls2[1].binds.vPERIODO.getMonth(), 10);
+            assert.equal(spCalls2[1].binds.vPERIODO.getDate(), 1);
         } finally {
             database.simpleExecute = origSimpleExecute;
             procedureCatalog.clearCache();
+        }
+    });
+
+    await t.test('GET /api/audit requiere X-Admin-Key y devuelve los registros filtrados', async () => {
+        const fs = require('node:fs');
+        const os = require('node:os');
+        const path = require('node:path');
+        const origAdmin = process.env.ADMIN_ACCESS_KEY;
+        const origDir = process.env.AUDIT_LOG_DIR;
+        const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'apiliq-router-audit-'));
+
+        try {
+            process.env.ADMIN_ACCESS_KEY = 'clave_admin_audit_test';
+            process.env.AUDIT_LOG_DIR = tmpDir;
+
+            await fs.promises.writeFile(
+                path.join(tmpDir, 'audit-2026-11-15.jsonl'),
+                JSON.stringify({
+                    timestamp: '2026-11-15T12:00:00.000Z',
+                    metodo: 'POST',
+                    ruta: '/api/sp/generaResumenLiq',
+                    status: 200,
+                    usuario: 'admin',
+                    rol: 1
+                }) + '\n',
+                'utf8'
+            );
+
+            // Sin clave -> 401
+            const resNoKey = await executeRequest({ url: '/api/audit' });
+            assert.equal(resNoKey.statusCode, 401);
+
+            // Con X-Admin-Key -> 200 y registros
+            const resOk = await executeRequest({
+                url: '/api/audit?usuario=admin&limit=50',
+                headers: { 'x-admin-key': 'clave_admin_audit_test' }
+            });
+            assert.equal(resOk.statusCode, 200);
+            const json = JSON.parse(resOk.body);
+            assert.equal(json.status, 'ok');
+            assert.equal(json.total, 1);
+            assert.equal(json.items[0].ruta, '/api/sp/generaResumenLiq');
+        } finally {
+            if (origAdmin !== undefined) process.env.ADMIN_ACCESS_KEY = origAdmin;
+            else delete process.env.ADMIN_ACCESS_KEY;
+            if (origDir !== undefined) process.env.AUDIT_LOG_DIR = origDir;
+            else delete process.env.AUDIT_LOG_DIR;
+            await fs.promises.rm(tmpDir, { recursive: true, force: true });
         }
     });
 });

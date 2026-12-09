@@ -1,7 +1,8 @@
 module.exports.jsonStoreProcedure = {
     cambioPeriodo: {
         sp_name: 'MOD_CAMBIO_PERIODO.P_Cambio_Periodo',
-        out_param: ['ValorSalida']
+        out_param: ['ValorSalida'],
+        logProceso: true
     },
     liq: {
         sp_name: 'MOD_LIQUIDACION.LIQ_PRINCIPAL',
@@ -108,7 +109,8 @@ module.exports.jsonStoreProcedure = {
     },
     cargaLiqJSON: {
         sp_name: 'MOD_REPORTES.CARGA_JSNOLIQ',
-        in_param: ['Periodo', 'GrupoRep', 'Rep', 'IdPersona', 'CargoId', 'TipoLiq', 'GrupoAdicional']
+        in_param: ['Periodo', 'GrupoRep', 'Rep', 'IdPersona', 'CargoId', 'TipoLiq', 'GrupoAdicional'],
+        logProceso: true
     },
     djPrevIncluyeLiqs: {
         sp_name: 'PKG_DDJJ_PREVISIONAL.INCLUYE_TIPOLIQ_PERIODOAPLIC',
@@ -123,24 +125,29 @@ module.exports.jsonStoreProcedure = {
     djPrevCargaResumen: {
         sp_name: 'PKG_DDJJ_PREVISIONAL.CARGA_RESUMEN',
         in_param: ['PeriodoDDJJ'],
-        out_param: ['ValorSalida', 'ValorError']
+        out_param: ['ValorSalida', 'ValorError'],
+        logProceso: true
     },
     djPrevCargaDDJJ: {
         sp_name: 'PKG_DDJJ_PREVISIONAL.CARGA_DDJJ',
         in_param: ['PeriodoDDJJ'],
-        out_param: ['ValorSalida', 'ValorError']
+        out_param: ['ValorSalida', 'ValorError'],
+        logProceso: true
     },
     archivoIPSST: {
         sp_name: 'mod_exportacion.GENERA_ARCHIVO_IPSST ',
-        in_param: ['Periodo', 'TipoLiquidacionId', 'GrupoAdicionalId']
+        in_param: ['Periodo', 'TipoLiquidacionId', 'GrupoAdicionalId'],
+        logProceso: true
     },
     archivoIPSSTddjj: {
         sp_name: 'mod_exportacion.GENERA_ARCHIVO_IPSST_DDJJ',
-        in_param: ['Periodo']
+        in_param: ['Periodo'],
+        logProceso: true
     },
     generaArchivoAcred: {
         sp_name: 'MOD_EXPORTACION.GENERA_ARCHIVO_ACRED',
-        in_param: ['vPERIODO', 'vIDTIPOLIQ', 'vIDGRUPOADI', 'vLEY']
+        in_param: ['vPERIODO', 'vIDTIPOLIQ', 'vIDGRUPOADI', 'vLEY'],
+        logProceso: true
     },
     estableceNoLey: {
         sp_name: 'MOD_FUNCIONES.ESTABLECE_NOLEY',
@@ -155,7 +162,8 @@ module.exports.jsonStoreProcedure = {
     generaAcredBco: {
         sp_name: 'MOD_ACREDITACION.P_GENERACION_ACRED_BCO',
         in_param: ['Periodo', 'TipoLiq', 'GrupoAdicional', 'ValorFijo', 'Cuotas'],
-        out_param: ['ValorError']
+        out_param: ['ValorError'],
+        logProceso: true
     },
     cursorArchivoBco: {
         sp_name: 'MOD_ACREDITACION.C_ARCHIVO_BCO',
@@ -191,7 +199,8 @@ module.exports.jsonStoreProcedure = {
     generaResumenLiq:{
         sp_name: 'MOD_REPORTES.carga_resumenliq',
         in_param:['IdLiq','Periodo','TipoLiquidacionId', 'GrupoAdicionalId', 'GrupoRep', 'Rep'],
-        defaults: { IdLiq: 0 }
+        defaults: { IdLiq: 0 },
+        logProceso: true
     },
     eliminaTipoRev: {
         sp_name: "MOD_MAESTROS.P_ELIMINA_TIPO_REV",

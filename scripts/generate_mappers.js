@@ -348,13 +348,14 @@ function generateSpMapper(procedures, existingSpMap = {}) {
             entry.out_param = outParams;
         }
 
-        // Preservar propiedades especiales que pudieran existir (fileName, opt, log, defaults)
+        // Preservar propiedades especiales que pudieran existir (fileName, opt, log, defaults, logProceso)
         const legacyEntries = existingIndex.get(normFullName) || [];
         for (const legacy of legacyEntries) {
             if (legacy.def.fileName) entry.fileName = legacy.def.fileName;
             if (legacy.def.log) entry.log = legacy.def.log;
             if (legacy.def.opt) entry.opt = legacy.def.opt;
             if (legacy.def.defaults) entry.defaults = { ...legacy.def.defaults };
+            if (legacy.def.logProceso !== undefined) entry.logProceso = legacy.def.logProceso;
         }
 
         // 1. Registrar el nuevo alias corto:

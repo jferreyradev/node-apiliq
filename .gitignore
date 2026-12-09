@@ -15,6 +15,7 @@ services/access.log
 !.env.example
 oracle-client/
 startup.log
+logs/
 tmp/*
 oracle-client/
 .DS_Store

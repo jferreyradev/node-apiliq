@@ -24,6 +24,7 @@ const createCorsOptions = require('./corsConfig');
 const adminAuth = require('./adminAuth');
 const clientAuth = require('./clientAuth');
 const { authLimiter, generalLimiter } = require('./rateLimiter');
+const auditLogger = require('./auditLogger');
 
 app.use(express.urlencoded({ extended: false, limit: '50mb' }));
 
@@ -70,6 +71,7 @@ app.use(createInternalAccessMiddleware());
 
 app.use(cors(createCorsOptions()));
 app.use(generalLimiter);
+app.use(auditLogger.auditMiddleware);
 
 app.get('/', (req, res) => {
     res.status(200).json({
@@ -134,6 +136,7 @@ app.route('/auth/login').post(authLimiter, clientAuth.loginAuthMiddleware, contr
 app.route('/login').post(authLimiter, clientAuth.loginAuthMiddleware, controlUser.login);
 app.route('/admin/health').get(adminAuth.adminHealthHandler);
 app.route('/admin/pool-status').get(adminAuth.adminAuthMiddleware, adminAuth.adminPoolStatusHandler);
+app.route('/audit').get(adminAuth.adminAuthMiddleware, auditLogger.queryAuditHandler);
 
 app.route('/view/list').get(clientAuth.clientAuthMiddleware, control.getViews);
 app.route('/view/refresh').post(adminAuth.adminAuthMiddleware, control.refreshViews);
@@ -225,6 +228,14 @@ app.use((err, req, res, next) => {
     if (res.headersSent) {
         return next(err);
     }
+
+    // Guardar el error real (incluyendo ORA-...) en res.locals para el registro de auditoría interno
+    res.locals = res.locals || {};
+    const errCode = err.code || (err.errorNum ? `ORA-${String(err.errorNum).padStart(5, '0')}` : null);
+    const rawErrMsg = err.message || 'Request failed';
+    res.locals.auditError = (errCode && !rawErrMsg.includes(String(errCode)))
+        ? `${errCode}: ${rawErrMsg}`
+        : rawErrMsg;
 
     const isDevOrAdmin = process.env.NODE_ENV !== 'production' || Boolean(req.isAdmin);
 

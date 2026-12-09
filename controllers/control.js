@@ -12,6 +12,8 @@ const procedureCatalog = require('../services/procedureCatalog');
 const spapi = require('../db_apis/sp');
 const fnapi = require('../db_apis/fn');
 const repoapi = require('../db_apis/repo');
+const auditLogger = require('../services/auditLogger');
+const processLogger = require('../services/processLogger');
 
 const xlsxapi = require('../db_apis/xlsx');
 
@@ -228,7 +230,18 @@ async function execSP(req, res, next) {
 
         const spConfig = await procedureCatalog.getSpConfig(spName);
         if (spConfig) {
-            result = await spapi.execStoreProcedure(context, spConfig);
+            if (processLogger.shouldLogProceso(spConfig, spName)) {
+                const actor = auditLogger.extractActorFromRequest(req);
+                result = await processLogger.ejecutarSPConLogProceso({
+                    spName,
+                    spConfig,
+                    context,
+                    usuario: actor.usuario,
+                    executor: () => spapi.execStoreProcedure(context, spConfig)
+                });
+            } else {
+                result = await spapi.execStoreProcedure(context, spConfig);
+            }
         }
 
         if (result) {

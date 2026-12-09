@@ -200,6 +200,14 @@ function sanitizeProcConfig(cfg) {
                     }
                 }
             }
+            if (copy.logProceso === undefined) {
+                for (const canon of meta.canonical) {
+                    if (canon.logProceso !== undefined) {
+                        copy.logProceso = canon.logProceso;
+                        break;
+                    }
+                }
+            }
 
             if (Array.isArray(copy.in_param) && copy.in_param.length > 0) {
                 const counterparts = [...meta.canonical, ...meta.generated];

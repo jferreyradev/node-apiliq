@@ -143,9 +143,29 @@ const SP_ALIASES = {
     'personas_spupersona': 'PersonaUpd'
 };
 
+// Índice bidireccional por sp_name entre spmapper.js (canónico/legacy) y spmapper.generated.js (Oracle)
+// para heredar defaults y aliases de parámetros aunque el SP se cargue desde sync-oracle o generated.
+const spConfigsBySpName = new Map();
+function registerSpMetaSource(sourceMap, isCanonical) {
+    if (!sourceMap || typeof sourceMap !== 'object') return;
+    for (const cfg of Object.values(sourceMap)) {
+        if (!cfg || !cfg.sp_name) continue;
+        const norm = cfg.sp_name.trim().toUpperCase();
+        if (!spConfigsBySpName.has(norm)) {
+            spConfigsBySpName.set(norm, { canonical: [], generated: [] });
+        }
+        const bucket = spConfigsBySpName.get(norm);
+        if (isCanonical) bucket.canonical.push(cfg);
+        else bucket.generated.push(cfg);
+    }
+}
+registerSpMetaSource(spmapper && spmapper.jsonStoreProcedure, true);
+registerSpMetaSource(spmapperGenerated && spmapperGenerated.jsonStoreProcedure, false);
+
 /**
  * Sanitiza la configuración de un SP para evitar que parámetros OUT
- * (como VSALIDA, VERROR, VERRORMSG) queden duplicados dentro de in_param.
+ * (como VSALIDA, VERROR, VERRORMSG) queden duplicados dentro de in_param,
+ * y preserva defaults y aliases de parámetros del catálogo canónico.
  */
 function sanitizeProcConfig(cfg) {
     if (!cfg || typeof cfg !== 'object') return cfg;
@@ -168,6 +188,55 @@ function sanitizeProcConfig(cfg) {
             return !outNorms.has(norm);
         });
     }
+
+    if (copy.sp_name) {
+        const meta = spConfigsBySpName.get(copy.sp_name.trim().toUpperCase());
+        if (meta) {
+            if (!copy.defaults) {
+                for (const canon of meta.canonical) {
+                    if (canon.defaults && typeof canon.defaults === 'object') {
+                        copy.defaults = { ...canon.defaults };
+                        break;
+                    }
+                }
+            }
+
+            if (Array.isArray(copy.in_param) && copy.in_param.length > 0) {
+                const counterparts = [...meta.canonical, ...meta.generated];
+                const mergedAliases = copy.param_aliases ? { ...copy.param_aliases } : {};
+                let hasAliases = Boolean(copy.param_aliases);
+
+                for (const other of counterparts) {
+                    if (!other || !Array.isArray(other.in_param)) continue;
+                    // Comparar sólo contra firmas con la misma cantidad de parámetros IN (evita cruzar sobrecargas)
+                    const otherIn = Array.isArray(other.out_param) && other.out_param.length > 0
+                        ? other.in_param.filter(p => {
+                            const u = String(p).toUpperCase();
+                            return u !== 'VSALIDA' && u !== 'VERROR' && !u.includes('MSG') && !u.includes('MENSAJE');
+                        })
+                        : other.in_param;
+                    if (otherIn.length !== copy.in_param.length) continue;
+
+                    for (let i = 0; i < copy.in_param.length; i++) {
+                        const targetParam = copy.in_param[i];
+                        const altParam = otherIn[i];
+                        if (!altParam || altParam.toLowerCase() === targetParam.toLowerCase()) continue;
+                        const list = Array.isArray(mergedAliases[targetParam]) ? [...mergedAliases[targetParam]] : [];
+                        if (!list.some(a => a.toLowerCase() === altParam.toLowerCase())) {
+                            list.push(altParam);
+                            mergedAliases[targetParam] = list;
+                            hasAliases = true;
+                        }
+                    }
+                }
+
+                if (hasAliases) {
+                    copy.param_aliases = mergedAliases;
+                }
+            }
+        }
+    }
+
     return copy;
 }
 
@@ -662,7 +731,7 @@ function importProceduresFromObject(payload) {
         if (spSource && typeof spSource === 'object') {
             for (const [name, cfg] of Object.entries(spSource)) {
                 if (cfg && typeof cfg === 'object' && cfg.sp_name) {
-                    spCache.set(name, cfg);
+                    spCache.set(name, sanitizeProcConfig(cfg));
                     localSp[name] = cfg;
                     importedSp++;
                 }
@@ -681,7 +750,7 @@ function importProceduresFromObject(payload) {
         for (const [name, cfg] of Object.entries(payload)) {
             if (!cfg || typeof cfg !== 'object') continue;
             if (cfg.sp_name) {
-                spCache.set(name, cfg);
+                spCache.set(name, sanitizeProcConfig(cfg));
                 localSp[name] = cfg;
                 importedSp++;
             } else if (cfg.fn_name) {
@@ -763,7 +832,7 @@ async function syncAllFromOracle(targetSchema = 'US_SUELDO', targetPackage = nul
     const generatedFn = generator.generateFnMapper(functions, existingFn);
 
     for (const [k, v] of Object.entries(generatedSp)) {
-        spCache.set(k, v);
+        spCache.set(k, sanitizeProcConfig(v));
     }
     for (const [k, v] of Object.entries(generatedFn)) {
         fnCache.set(k, v);

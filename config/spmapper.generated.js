@@ -5789,7 +5789,10 @@ module.exports.jsonStoreProcedure = {
             "vIDGRUPOADIC",
             "vIDGRUPOREP",
             "vIDREP"
-        ]
+        ],
+        "defaults": {
+            "vIDLIQ": 0
+        }
     },
     "repo_cargaTmpResumenliq": {
         "sp_name": "MOD_REPORTES.CARGA_TMP_RESUMENLIQ",

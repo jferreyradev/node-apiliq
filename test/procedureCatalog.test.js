@@ -265,5 +265,146 @@ test('procedureCatalog resuelve procedimientos y funciones', async (t) => {
         assert.ok(detected3, 'Debe detectar error por mensaje');
         assert.strictEqual(detected3.message, 'Fila bloqueada por otro usuario');
     });
+
+    await t.test('generaResumenLiq / repo_cargaResumenliq mapea vIDLIQ como 0 (nunca null) para IdLiq, Idliq, idLiq, vIDLIQ o ausente', async () => {
+        const spapi = require('../db_apis/sp');
+        procedureCatalog.clearCache();
+
+        const genCfg = await procedureCatalog.getSpConfig('repo_cargaResumenliq');
+        const legCfg = await procedureCatalog.getSpConfig('generaResumenLiq');
+        assert.ok(genCfg, 'Debe resolver repo_cargaResumenliq');
+        assert.ok(legCfg, 'Debe resolver generaResumenLiq');
+
+        // 1. Payload exacto reportado desde liq-panel contra firma sincronizada con Oracle (vIDLIQ)
+        const basePayload = {
+            Periodo: '01/11/2026',
+            TipoLiquidacionId: '1',
+            GrupoAdicionalId: '0',
+            GrupoRep: '0',
+            Rep: '0'
+        };
+
+        for (const variant of [
+            { IdLiq: '0' },
+            { IdLiq: 0 },
+            { Idliq: '0' },
+            { idLiq: 0 },
+            { vIDLIQ: '0' },
+            { vIDLIQ: 0 },
+            { IdLiq: '' },
+            { IdLiq: null },
+            {} // ausente -> debe usar 0 por defecto
+        ]) {
+            const payload = { ...basePayload, ...variant };
+            const bindsGen = spapi.getSQLbinds(payload, genCfg);
+            assert.strictEqual(bindsGen.vIDLIQ, 0, `vIDLIQ debe ser 0 (no null) para ${JSON.stringify(variant)}`);
+            assert.ok(bindsGen.vPERIODO instanceof Date, 'vPERIODO debe ser Date');
+            assert.strictEqual(bindsGen.vPERIODO.getFullYear(), 2026);
+            assert.strictEqual(bindsGen.vPERIODO.getMonth(), 10);
+            assert.strictEqual(bindsGen.vPERIODO.getDate(), 1);
+            assert.strictEqual(bindsGen.vIDTIPOLIQ, 1);
+            assert.strictEqual(bindsGen.vIDGRUPOADIC, 0);
+            assert.strictEqual(bindsGen.vIDGRUPOREP, 0);
+            assert.strictEqual(bindsGen.vIDREP, 0);
+
+            const bindsLeg = spapi.getSQLbinds(payload, legCfg);
+            assert.strictEqual(bindsLeg.IdLiq, 0, `IdLiq debe ser 0 (no null) para ${JSON.stringify(variant)}`);
+            assert.strictEqual(bindsLeg.TipoLiquidacionId, 1);
+            assert.strictEqual(bindsLeg.GrupoAdicionalId, 0);
+            assert.strictEqual(bindsLeg.GrupoRep, 0);
+            assert.strictEqual(bindsLeg.Rep, 0);
+        }
+
+        // 2. Valor positivo y formato ISO de Periodo + números nativos
+        const isoPayload = {
+            IdLiq: '12345',
+            Periodo: '2026-11-01T03:00:00.000Z',
+            TipoLiquidacionId: 1,
+            GrupoAdicionalId: 0,
+            GrupoRep: 1,
+            Rep: 0
+        };
+        const bindsIso = spapi.getSQLbinds(isoPayload, genCfg);
+        assert.strictEqual(bindsIso.vIDLIQ, 12345);
+        assert.ok(bindsIso.vPERIODO instanceof Date);
+        assert.strictEqual(bindsIso.vPERIODO.getFullYear(), 2026);
+        assert.strictEqual(bindsIso.vPERIODO.getMonth(), 10);
+        assert.strictEqual(bindsIso.vPERIODO.getDate(), 1);
+        assert.strictEqual(bindsIso.vIDTIPOLIQ, 1);
+        assert.strictEqual(bindsIso.vIDGRUPOADIC, 0);
+        assert.strictEqual(bindsIso.vIDGRUPOREP, 1);
+        assert.strictEqual(bindsIso.vIDREP, 0);
+    });
+
+    await t.test('otros SPs preservan 0/"0" y resuelven variantes Id*/vID* y palabras que inician con V (Valor, ValorFijo)', async () => {
+        const spapi = require('../db_apis/sp');
+        const spmapperGenerated = require('../config/spmapper.generated').jsonStoreProcedure;
+        procedureCatalog.clearCache();
+
+        // MOD_LIQUIDACION.LIQ_PRINCIPAL (firma sincronizada de Oracle) recibiendo claves legacy con 0 y "0"
+        const liqGen = procedureCatalog.sanitizeProcConfig(spmapperGenerated.liq_liqPrincipal);
+        const liqBinds = spapi.getSQLbinds({
+            Periodo: '01/11/2026',
+            GrupoRep: '0',
+            Rep: 0,
+            IdPersona: '0',
+            CargoId: '0',
+            TipoLiq: '1',
+            GrupoAdicional: '0'
+        }, liqGen);
+        assert.strictEqual(liqBinds.vGRUPOREP, 0);
+        assert.strictEqual(liqBinds.vREP_LIQ, 0);
+        assert.strictEqual(liqBinds.vIDPERS_LIQ, 0);
+        assert.strictEqual(liqBinds.vIDCARGO_LIQ, 0);
+        assert.strictEqual(liqBinds.vIDTIPOLIQ, 1);
+        assert.strictEqual(liqBinds.vIDGRUPOADIC, 0);
+
+        // Dirección inversa: MOD_LIQUIDACION.LIQ_PRINCIPAL (firma legacy) recibiendo claves Oracle vID*
+        const liqLeg = await procedureCatalog.getSpConfig('liq');
+        const liqLegBinds = spapi.getSQLbinds({
+            vPERIODO: '01/11/2026',
+            vGRUPOREP: '0',
+            vREP_LIQ: 0,
+            vIDPERS_LIQ: '0',
+            vIDCARGO_LIQ: '0',
+            vIDTIPOLIQ: '1',
+            vIDGRUPOADIC: '0'
+        }, liqLeg);
+        assert.strictEqual(liqLegBinds.GrupoRep, 0);
+        assert.strictEqual(liqLegBinds.Rep, 0);
+        assert.strictEqual(liqLegBinds.IdPersona, 0);
+        assert.strictEqual(liqLegBinds.CargoId, 0);
+        assert.strictEqual(liqLegBinds.TipoLiq, 1);
+        assert.strictEqual(liqLegBinds.GrupoAdicional, 0);
+
+        // MOD_REPORTES.ESTABLECE_CONF_BOLETA (vIDLIQ, vIDESTADO) recibiendo IdLiq y IdEstado en 0
+        const estadoGen = procedureCatalog.sanitizeProcConfig(spmapperGenerated.repo_estableceConfBoleta);
+        const estadoBinds = spapi.getSQLbinds({ IdLiq: '0', IdEstado: '0' }, estadoGen);
+        assert.strictEqual(estadoBinds.vIDLIQ, 0);
+        assert.strictEqual(estadoBinds.vIDESTADO, 0);
+
+        // MOD_ACREDITACION.P_GENERACION_ACRED_BCO (vVALORFIJO) recibiendo ValorFijo
+        const acredGen = procedureCatalog.sanitizeProcConfig(spmapperGenerated.acred_generacionAcredBco);
+        const acredBinds = spapi.getSQLbinds({
+            Periodo: '01/11/2026',
+            TipoLiq: '1',
+            GrupoAdicional: '0',
+            ValorFijo: '0',
+            Cuotas: '1'
+        }, acredGen);
+        assert.strictEqual(acredBinds.vVALORFIJO, 0);
+        assert.strictEqual(acredBinds.vCANTCUOTAS, 1);
+        assert.strictEqual(acredBinds.vIDGRUPOADI, 0);
+
+        // normalizeParamName no debe truncar palabras reales que inician con V ni colapsar Id
+        assert.strictEqual(spapi.normalizeParamName('IdLiq'), 'liq');
+        assert.strictEqual(spapi.normalizeParamName('vIDLIQ'), 'liq');
+        assert.strictEqual(spapi.normalizeParamName('Id'), 'id');
+        assert.strictEqual(spapi.normalizeParamName('vID'), 'id');
+        assert.strictEqual(spapi.normalizeParamName('Valor'), 'valor');
+        assert.strictEqual(spapi.normalizeParamName('vVALOR'), 'valor');
+        assert.strictEqual(spapi.normalizeParamName('ValorFijo'), 'valorfijo');
+        assert.strictEqual(spapi.normalizeParamName('vVALORFIJO'), 'valorfijo');
+    });
 });
 

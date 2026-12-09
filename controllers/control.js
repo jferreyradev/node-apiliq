@@ -512,7 +512,7 @@ async function getCursorFromSP(req, res, next) {
             return res.status(404).end();
         }
 
-        let context = getEntityArrayValues(req, spConfig.in_param || []);
+        const context = req.body || {};
         const query = spapi.getSQLcall(spConfig);
         const binds = spapi.getSQLbinds(context, spConfig);
 

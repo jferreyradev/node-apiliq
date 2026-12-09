@@ -39,12 +39,32 @@ function getSQLcall(sp) {
 
 function normalizeParamName(str) {
     if (!str) return '';
-    return str
-        .toLowerCase()
-        .replace(/^v_?id_?/, '')
-        .replace(/^v_?/, '')
-        .replace(/_?id$/, '')
-        .replace(/[^a-z0-9]/g, '');
+    let s = String(str).trim();
+
+    // Quitar prefijos explícitos de parámetro PL/SQL sin dañar palabras reales que inician con 'v' (ej: Valor, Vto)
+    if (/^[vp]_/i.test(s)) {
+        s = s.replace(/^[vp]_/i, '');
+    } else if (/^[vp][A-Z]/.test(s)) {
+        s = s.slice(1);
+    } else if (/^[vp]id/i.test(s)) {
+        s = s.slice(1);
+    } else if (/^v[a-z]/i.test(s) && (s === s.toLowerCase() || s === s.toUpperCase())) {
+        if (!/^(valor|vto|venc|vig|verif|varchar|var)/i.test(s)) {
+            s = s.slice(1);
+        }
+    }
+
+    s = s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+    // Quitar prefijo o sufijo 'id' solo si queda una raíz no vacía (preserva 'Id' / 'vID' como 'id')
+    if (s.length > 2 && s.startsWith('id')) {
+        s = s.slice(2);
+    }
+    if (s.length > 2 && s.endsWith('id')) {
+        s = s.slice(0, -2);
+    }
+
+    return s;
 }
 
 function coerceValueForBind(val, paramName) {
@@ -55,6 +75,13 @@ function coerceValueForBind(val, paramName) {
     const lower = String(paramName || '').toLowerCase();
     const isPeriodoField = lower.includes('periodo') || lower === 'vper' || lower === 'per';
     const isDateField = isPeriodoField || lower.includes('fecha') || lower.includes('fec') || lower.includes('vto');
+    const isNumericParam = !isDateField && (
+        lower.includes('id') || lower.includes('tipo') || lower.includes('grupo') ||
+        lower.includes('ley') || lower.includes('cuota') || lower.includes('nro') ||
+        lower.includes('valor') || lower.includes('cant') || lower.includes('lote') ||
+        lower.includes('rep') || lower.includes('ord') || lower.includes('cod') ||
+        lower.includes('cat') || lower.includes('imp')
+    );
 
     if (val instanceof Date) {
         let year = val.getFullYear();
@@ -82,6 +109,10 @@ function coerceValueForBind(val, paramName) {
 
     if (typeof val === 'string') {
         const trimmed = val.trim();
+
+        if (trimmed === '' && (isDateField || isNumericParam)) {
+            return null;
+        }
 
         // 1. Fecha ISO YYYY-MM-DD (sin hora -> medianoche local; si es periodo, día siempre 01)
         const isoDateOnly = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
@@ -160,13 +191,6 @@ function coerceValueForBind(val, paramName) {
         }
 
         // 5. Numéricos para parámetros que indican ID, tipo, grupo, ley, cuota, nro, valor, cant, lote, rep, ord, cod
-        const isNumericParam = !isDateField && (
-            lower.includes('id') || lower.includes('tipo') || lower.includes('grupo') || 
-            lower.includes('ley') || lower.includes('cuota') || lower.includes('nro') || 
-            lower.includes('valor') || lower.includes('cant') || lower.includes('lote') ||
-            lower.includes('rep') || lower.includes('ord') || lower.includes('cod') ||
-            lower.includes('cat') || lower.includes('imp')
-        );
         if (isNumericParam && /^-?\d+(\.\d+)?$/.test(trimmed)) {
             return Number(trimmed);
         }
@@ -175,41 +199,165 @@ function coerceValueForBind(val, paramName) {
     return val;
 }
 
+function getParamAliases(sp, paramName) {
+    if (!sp || !sp.param_aliases || typeof sp.param_aliases !== 'object') return [];
+    const direct = sp.param_aliases[paramName];
+    if (Array.isArray(direct)) return direct;
+    if (typeof direct === 'string') return [direct];
+
+    const lower = String(paramName || '').toLowerCase();
+    for (const [k, v] of Object.entries(sp.param_aliases)) {
+        if (k.toLowerCase() === lower) {
+            return Array.isArray(v) ? v : (typeof v === 'string' ? [v] : []);
+        }
+    }
+    return [];
+}
+
+function findDefaultValue(paramName, sp) {
+    const defaults = sp && sp.defaults;
+    if (!defaults || typeof defaults !== 'object') return undefined;
+
+    if (Object.prototype.hasOwnProperty.call(defaults, paramName) && defaults[paramName] !== undefined) {
+        return defaults[paramName];
+    }
+
+    const lowerName = String(paramName || '').toLowerCase();
+    for (const [k, v] of Object.entries(defaults)) {
+        if (k.toLowerCase() === lowerName && v !== undefined) {
+            return v;
+        }
+    }
+
+    const normParam = normalizeParamName(paramName);
+    if (normParam) {
+        for (const [k, v] of Object.entries(defaults)) {
+            if (normalizeParamName(k) === normParam && v !== undefined) {
+                return v;
+            }
+        }
+    }
+
+    const aliases = getParamAliases(sp, paramName);
+    for (const alias of aliases) {
+        const lowerAlias = String(alias || '').toLowerCase();
+        const normAlias = normalizeParamName(alias);
+        for (const [k, v] of Object.entries(defaults)) {
+            if (v !== undefined && (k.toLowerCase() === lowerAlias || (normAlias && normalizeParamName(k) === normAlias))) {
+                return v;
+            }
+        }
+    }
+
+    return undefined;
+}
+
 function getSQLbinds(context, sp) {
     const binds = {};
     const ctx = context || {};
+    const inParams = getEffectiveInParams(sp);
+    const ctxEntries = Object.keys(ctx).map(k => ({
+        key: k,
+        lower: k.toLowerCase(),
+        norm: normalizeParamName(k)
+    }));
+
+    // Identificar claves del payload ya reclamadas por coincidencia exacta/normalizada por algún parámetro
+    // para evitar que una coincidencia por prefijo robe el valor de otro parámetro.
+    const strongClaimByKey = new Map();
+    for (const p of inParams) {
+        const lowerP = String(p).toLowerCase();
+        const normP = normalizeParamName(p);
+        let claimedKey = null;
+        if (Object.prototype.hasOwnProperty.call(ctx, p) && ctx[p] !== undefined) {
+            claimedKey = p;
+        } else {
+            const ci = ctxEntries.find(e => e.lower === lowerP && ctx[e.key] !== undefined);
+            if (ci) {
+                claimedKey = ci.key;
+            } else if (normP) {
+                const ne = ctxEntries.find(e => e.norm === normP && ctx[e.key] !== undefined);
+                if (ne) claimedKey = ne.key;
+            }
+        }
+        if (claimedKey) {
+            if (!strongClaimByKey.has(claimedKey)) strongClaimByKey.set(claimedKey, new Set());
+            strongClaimByKey.get(claimedKey).add(p);
+        }
+    }
 
     function findContextValue(paramName) {
-        if (ctx[paramName] !== undefined) return ctx[paramName];
+        // 1. Coincidencia exacta
+        if (Object.prototype.hasOwnProperty.call(ctx, paramName) && ctx[paramName] !== undefined) {
+            return ctx[paramName];
+        }
 
-        const lowerName = paramName.toLowerCase();
-        for (const k of Object.keys(ctx)) {
-            if (k.toLowerCase() === lowerName) {
-                return ctx[k];
+        // 2. Coincidencia insensible a mayúsculas/minúsculas
+        const lowerName = String(paramName).toLowerCase();
+        for (const entry of ctxEntries) {
+            if (entry.lower === lowerName && ctx[entry.key] !== undefined) {
+                return ctx[entry.key];
             }
         }
 
+        // 3. Coincidencia normalizada exacta (ej: IdLiq / idLiq / Idliq <-> vIDLIQ)
         const normParam = normalizeParamName(paramName);
-        for (const k of Object.keys(ctx)) {
-            const normK = normalizeParamName(k);
-            if (normK === normParam) {
-                return ctx[k];
-            }
-            if (normK.length >= 3 && normParam.length >= 3) {
-                if (normParam.startsWith(normK) || normK.startsWith(normParam)) {
-                    return ctx[k];
+        if (normParam) {
+            for (const entry of ctxEntries) {
+                if (entry.norm === normParam && ctx[entry.key] !== undefined) {
+                    return ctx[entry.key];
                 }
+            }
+        }
+
+        // 4. Aliases explícitos del catálogo (ej: IdPersona <-> vIDPERS_LIQ, IdUsuario <-> vIDUS)
+        const aliases = getParamAliases(sp, paramName);
+        for (const alias of aliases) {
+            const lowerAlias = String(alias || '').toLowerCase();
+            const normAlias = normalizeParamName(alias);
+            for (const entry of ctxEntries) {
+                if (ctx[entry.key] === undefined) continue;
+                if (entry.lower === lowerAlias || (normAlias && entry.norm === normAlias)) {
+                    return ctx[entry.key];
+                }
+            }
+        }
+
+        // 5. Coincidencia por prefijo normalizado (priorizando el prefijo común más largo y sin robar claves reclamadas)
+        if (normParam && normParam.length >= 3) {
+            let bestKey = null;
+            let bestScore = -1;
+            for (const entry of ctxEntries) {
+                if (ctx[entry.key] === undefined) continue;
+                const claims = strongClaimByKey.get(entry.key);
+                if (claims && !claims.has(paramName)) continue;
+
+                if (entry.norm.length >= 3 && (normParam.startsWith(entry.norm) || entry.norm.startsWith(normParam))) {
+                    const score = Math.min(normParam.length, entry.norm.length);
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestKey = entry.key;
+                    }
+                }
+            }
+            if (bestKey !== null) {
+                return ctx[bestKey];
             }
         }
 
         return undefined;
     }
 
-    const inParams = getEffectiveInParams(sp);
     inParams.forEach(element => {
         const rawVal = findContextValue(element);
-        const val = coerceValueForBind(rawVal, element);
-        binds[element] = (val !== undefined && val !== '') ? val : null;
+        let val = coerceValueForBind(rawVal, element);
+        if (val === undefined || val === null || val === '') {
+            const defVal = findDefaultValue(element, sp);
+            if (defVal !== undefined) {
+                val = coerceValueForBind(defVal, element);
+            }
+        }
+        binds[element] = (val !== undefined && val !== null && val !== '') ? val : null;
     });
 
     if (sp && sp.out_param && Array.isArray(sp.out_param)) {
@@ -316,3 +464,5 @@ module.exports.getSQLcall = getSQLcall;
 module.exports.getSQLbinds = getSQLbinds;
 module.exports.execStoreProcedure = execStoreProcedure;
 module.exports.detectSpError = detectSpError;
+module.exports.normalizeParamName = normalizeParamName;
+module.exports.coerceValueForBind = coerceValueForBind;

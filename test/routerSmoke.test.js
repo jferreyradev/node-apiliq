@@ -424,5 +424,71 @@ test('Router responde catálogos de mappers y rutas de error sin base de datos',
             else delete process.env.JWT_SECRET;
         }
     });
+
+    await t.test('POST /api/sp/generaResumenLiq mantiene vIDLIQ === 0 con IdLiq="0", IdLiq=0 o ausente', async () => {
+        const database = require('../services/database');
+        const procedureCatalog = require('../services/procedureCatalog');
+        const origSimpleExecute = database.simpleExecute;
+
+        // Simular que spCache tiene la firma sincronizada desde Oracle (con vIDLIQ) para generaResumenLiq
+        procedureCatalog.clearCache();
+        const syncedCfg = await procedureCatalog.getSpConfig('repo_cargaResumenliq');
+        procedureCatalog._spCache.set('generaResumenLiq', syncedCfg);
+
+        const capturedCalls = [];
+        database.simpleExecute = async (query, binds) => {
+            capturedCalls.push({ query, binds });
+            return { outBinds: undefined };
+        };
+
+        try {
+            // Caso 1: payload exacto del frontend liq-panel con strings "0" y Periodo DD/MM/YYYY
+            const res1 = await executeRequest({
+                method: 'POST',
+                url: '/api/sp/generaResumenLiq',
+                body: {
+                    IdLiq: '0',
+                    Periodo: '01/11/2026',
+                    TipoLiquidacionId: '1',
+                    GrupoAdicionalId: '0',
+                    GrupoRep: '0',
+                    Rep: '0'
+                }
+            });
+            assert.equal(res1.statusCode, 200);
+            const data1 = JSON.parse(res1.body);
+            assert.equal(data1.params.vIDLIQ, 0);
+            assert.equal(data1.params.vIDTIPOLIQ, 1);
+            assert.equal(data1.params.vIDGRUPOADIC, 0);
+            assert.equal(data1.params.vIDGRUPOREP, 0);
+            assert.equal(data1.params.vIDREP, 0);
+            assert.strictEqual(capturedCalls[0].binds.vIDLIQ, 0);
+            assert.ok(capturedCalls[0].binds.vPERIODO instanceof Date);
+
+            // Caso 2: Periodo en ISO y IdLiq ausente -> debe resolver vIDLIQ = 0 por defecto
+            const res2 = await executeRequest({
+                method: 'POST',
+                url: '/api/sp/generaResumenLiq',
+                body: {
+                    Periodo: '2026-11-01T03:00:00.000Z',
+                    TipoLiquidacionId: 1,
+                    GrupoAdicionalId: 0,
+                    GrupoRep: 0,
+                    Rep: 0
+                }
+            });
+            assert.equal(res2.statusCode, 200);
+            const data2 = JSON.parse(res2.body);
+            assert.equal(data2.params.vIDLIQ, 0);
+            assert.strictEqual(capturedCalls[1].binds.vIDLIQ, 0);
+            assert.ok(capturedCalls[1].binds.vPERIODO instanceof Date);
+            assert.equal(capturedCalls[1].binds.vPERIODO.getFullYear(), 2026);
+            assert.equal(capturedCalls[1].binds.vPERIODO.getMonth(), 10);
+            assert.equal(capturedCalls[1].binds.vPERIODO.getDate(), 1);
+        } finally {
+            database.simpleExecute = origSimpleExecute;
+            procedureCatalog.clearCache();
+        }
+    });
 });
 

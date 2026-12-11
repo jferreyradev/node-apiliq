@@ -22,3 +22,4 @@ oracle-client/
 config/mapperViews.local.*
 config/spmapper.local.*
 config/fnmapper.local.*
+config/database*.local.json

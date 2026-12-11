@@ -170,17 +170,191 @@ function initializeOracleClient() {
     oracleClientInitialized = true;
 }
 
+let activeConnectionString = dbConfig.dbPool ? dbConfig.dbPool.connectionString : '';
+let reconnecting = false;
+
+function getActiveConnectionString() {
+    if (activeConnectionString) return activeConnectionString;
+    const effective = dbConfig.getEffectivePoolConfig();
+    return effective.connectionString || '';
+}
+
+module.exports.getActiveConnectionString = getActiveConnectionString;
+
 async function initialize() {
     initializeOracleClient();
 
-    await oracledb.createPool(dbConfig.dbPool);
+    const poolConfig = dbConfig.getEffectivePoolConfig();
+    await oracledb.createPool(poolConfig);
+    activeConnectionString = poolConfig.connectionString;
+    if (dbConfig.dbPool) {
+        dbConfig.dbPool.connectionString = poolConfig.connectionString;
+    }
 
     console.log(
-        `Conexión a BD establecida: ${dbConfig.dbPool.user}@${dbConfig.dbPool.connectionString}`
+        `Conexión a BD establecida: ${poolConfig.user}@${poolConfig.connectionString}`
     );
 }
 
 module.exports.initialize = initialize;
+
+/**
+ * Reconecta el pool de Oracle en caliente (opcionalmente cambiando el connectionString)
+ * sin reiniciar la instancia. Valida la nueva conexión con SELECT 1 FROM DUAL antes
+ * de cerrar el pool actual; si la prueba falla, el pool activo queda intacto.
+ */
+async function reconnectPool(options = {}) {
+    if (reconnecting) {
+        const busyErr = new Error('Ya hay una reconexión de base de datos en curso. Intenta nuevamente en unos segundos.');
+        busyErr.statusCode = 409;
+        busyErr.code = 'DB_RECONNECT_IN_PROGRESS';
+        throw busyErr;
+    }
+
+    const driver = options.driver || oracledb;
+    const resetToEnv = Boolean(options.resetToEnv);
+    const hasExplicitConn = options.connectionString !== undefined &&
+        options.connectionString !== null &&
+        String(options.connectionString).trim() !== '';
+    const shouldPersist = options.persist !== undefined ? Boolean(options.persist) : hasExplicitConn;
+    const drainTime = Number.isFinite(Number(options.drainTime)) && Number(options.drainTime) >= 0
+        ? Math.min(Number(options.drainTime), 30)
+        : 3;
+
+    const previousConnectionString = getActiveConnectionString();
+    let targetConnectionString;
+
+    if (resetToEnv) {
+        targetConnectionString = dbConfig.getEnvConnectionString();
+        if (!targetConnectionString) {
+            const err = new Error('CONNECTIONSTRING no está definido en .env');
+            err.statusCode = 400;
+            throw err;
+        }
+    } else if (hasExplicitConn) {
+        const check = dbConfig.validateConnectionString(options.connectionString);
+        if (!check.valid) {
+            const err = new Error(check.error);
+            err.statusCode = 400;
+            throw err;
+        }
+        targetConnectionString = check.value;
+    } else {
+        targetConnectionString = previousConnectionString || dbConfig.getEnvConnectionString();
+        if (!targetConnectionString) {
+            const err = new Error('No hay connectionString configurado para reconectar');
+            err.statusCode = 400;
+            throw err;
+        }
+    }
+
+    const nextPoolConfig = dbConfig.getEffectivePoolConfig({
+        connectionString: targetConnectionString,
+        overrideFilePath: options.overrideFilePath,
+        ignoreOverrideFile: true
+    });
+    const prevPoolConfig = previousConnectionString
+        ? dbConfig.getEffectivePoolConfig({
+            connectionString: previousConnectionString,
+            overrideFilePath: options.overrideFilePath,
+            ignoreOverrideFile: true
+        })
+        : null;
+
+    reconnecting = true;
+    try {
+        if (driver === oracledb) {
+            initializeOracleClient();
+        }
+
+        // 1. Pre-flight: validar conectividad real ANTES de tocar el pool en producción
+        let testConn;
+        try {
+            testConn = await driver.getConnection({
+                user: nextPoolConfig.user,
+                password: nextPoolConfig.password,
+                connectionString: nextPoolConfig.connectionString
+            });
+            await testConn.execute('SELECT 1 FROM DUAL');
+        } catch (testErr) {
+            const failErr = new Error(`No se pudo conectar al destino '${nextPoolConfig.connectionString}': ${testErr.message}`);
+            failErr.statusCode = 502;
+            failErr.code = testErr.code || (testErr.errorNum ? `ORA-${String(testErr.errorNum).padStart(5, '0')}` : 'DB_CONNECT_FAILED');
+            throw failErr;
+        } finally {
+            if (testConn) {
+                try { await testConn.close(); } catch (_) {}
+            }
+        }
+
+        // 2. Cerrar pool anterior (si existía)
+        let hadPreviousPool = false;
+        try {
+            const existingPool = driver.getPool();
+            if (existingPool) {
+                hadPreviousPool = true;
+                await existingPool.close(drainTime);
+            }
+        } catch (closeErr) {
+            if (!closeErr.message || !closeErr.message.includes('NJS-047')) {
+                console.warn('Aviso al cerrar pool anterior durante reconexión:', closeErr.message);
+            }
+        }
+
+        // 3. Crear nuevo pool 'default'; si falla, intentar restaurar el anterior
+        try {
+            await driver.createPool(nextPoolConfig);
+        } catch (createErr) {
+            if (hadPreviousPool && prevPoolConfig) {
+                try {
+                    await driver.createPool(prevPoolConfig);
+                } catch (_) {
+                    // Si tampoco se pudo restaurar, se reporta el error original
+                }
+            }
+            const poolErr = new Error(`No se pudo crear el nuevo pool para '${nextPoolConfig.connectionString}': ${createErr.message}`);
+            poolErr.statusCode = 502;
+            poolErr.code = createErr.code || 'DB_POOL_CREATE_FAILED';
+            throw poolErr;
+        }
+
+        activeConnectionString = nextPoolConfig.connectionString;
+        if (dbConfig.dbPool) {
+            dbConfig.dbPool.connectionString = nextPoolConfig.connectionString;
+        }
+
+        // 4. Persistencia local opcional (nunca guarda credenciales)
+        let persisted = false;
+        let overrideFile = null;
+        if (resetToEnv) {
+            dbConfig.clearConnectionStringOverride(options.overrideFilePath);
+            overrideFile = dbConfig.resolveOverrideFilePath(options.overrideFilePath);
+        } else if (shouldPersist) {
+            const saved = dbConfig.writeConnectionStringOverride(nextPoolConfig.connectionString, options.overrideFilePath);
+            persisted = true;
+            overrideFile = saved.filePath;
+        }
+
+        console.log(
+            `Pool de BD reconectado en caliente: ${nextPoolConfig.user}@${nextPoolConfig.connectionString}` +
+            (persisted ? ` (persistido en ${path.basename(overrideFile)})` : '')
+        );
+
+        return {
+            status: 'ok',
+            previousConnectionString,
+            connectionString: nextPoolConfig.connectionString,
+            persisted,
+            resetToEnv,
+            overrideFile: overrideFile ? path.basename(overrideFile) : null,
+            pool: getPoolStats()
+        };
+    } finally {
+        reconnecting = false;
+    }
+}
+
+module.exports.reconnectPool = reconnectPool;
 
 async function close(drainTime = 10) {
     try {

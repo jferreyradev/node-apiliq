@@ -546,5 +546,55 @@ test('Router responde catálogos de mappers y rutas de error sin base de datos',
             await fs.promises.rm(tmpDir, { recursive: true, force: true });
         }
     });
+
+    await t.test('POST /api/admin/db-reconnect exige X-Admin-Key y delega en database.reconnectPool', async () => {
+        const database = require('../services/database');
+        const origAdmin = process.env.ADMIN_ACCESS_KEY;
+        const origReconnect = database.reconnectPool;
+
+        try {
+            process.env.ADMIN_ACCESS_KEY = 'clave_admin_reconnect_test';
+
+            // Sin clave -> 401
+            const resNoKey = await executeRequest({
+                method: 'POST',
+                url: '/api/admin/db-reconnect',
+                body: { connectionString: '10.0.0.20:1521/orcl' }
+            });
+            assert.equal(resNoKey.statusCode, 401);
+
+            // Con clave y mock de reconnectPool -> 200
+            let receivedOpts = null;
+            database.reconnectPool = async (opts) => {
+                receivedOpts = opts;
+                return {
+                    status: 'ok',
+                    previousConnectionString: '10.0.0.10:1521/orcl',
+                    connectionString: opts.connectionString,
+                    persisted: true,
+                    resetToEnv: false,
+                    overrideFile: 'database.local.json',
+                    pool: { status: 'open', open: true }
+                };
+            };
+
+            const resOk = await executeRequest({
+                method: 'POST',
+                url: '/api/admin/db-reconnect',
+                headers: { 'x-admin-key': 'clave_admin_reconnect_test' },
+                body: { connectionString: '10.0.0.20:1521/orcl', persist: true }
+            });
+            assert.equal(resOk.statusCode, 200);
+            const data = JSON.parse(resOk.body);
+            assert.equal(data.status, 'ok');
+            assert.equal(data.connectionString, '10.0.0.20:1521/orcl');
+            assert.equal(receivedOpts.connectionString, '10.0.0.20:1521/orcl');
+            assert.equal(receivedOpts.persist, true);
+        } finally {
+            database.reconnectPool = origReconnect;
+            if (origAdmin !== undefined) process.env.ADMIN_ACCESS_KEY = origAdmin;
+            else delete process.env.ADMIN_ACCESS_KEY;
+        }
+    });
 });
 

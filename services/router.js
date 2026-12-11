@@ -136,6 +136,7 @@ app.route('/auth/login').post(authLimiter, clientAuth.loginAuthMiddleware, contr
 app.route('/login').post(authLimiter, clientAuth.loginAuthMiddleware, controlUser.login);
 app.route('/admin/health').get(adminAuth.adminHealthHandler);
 app.route('/admin/pool-status').get(adminAuth.adminAuthMiddleware, adminAuth.adminPoolStatusHandler);
+app.route('/admin/db-reconnect').post(authLimiter, adminAuth.adminAuthMiddleware, adminAuth.adminDbReconnectHandler);
 app.route('/audit').get(adminAuth.adminAuthMiddleware, auditLogger.queryAuditHandler);
 
 app.route('/view/list').get(clientAuth.clientAuthMiddleware, control.getViews);

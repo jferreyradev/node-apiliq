@@ -115,7 +115,11 @@ function verifyKeyHandler(req, res) {
  * Endpoint de estado y diagnóstico para el Admin Studio (/api/admin/health).
  */
 async function adminHealthHandler(req, res) {
-    const rawConnectionString = process.env.CONNECTIONSTRING || '';
+    const database = require('./database');
+    const activeConn = typeof database.getActiveConnectionString === 'function'
+        ? database.getActiveConnectionString()
+        : '';
+    const rawConnectionString = activeConn || process.env.CONNECTIONSTRING || '';
     const cleanConnString = rawConnectionString.replace(/^https?:\/\//i, '').trim();
     const user = process.env.USERDB || 'US_SUELDO';
 
@@ -131,7 +135,6 @@ async function adminHealthHandler(req, res) {
         }
     };
 
-    const database = require('./database');
     health.database.pool = database.getPoolStats();
 
     if (req.query.testDb === 'true') {
@@ -203,11 +206,39 @@ function statusHandler(req, res) {
     });
 }
 
+/**
+ * Endpoint administrativo para reciclar el pool Oracle o actualizar el connectionString en caliente
+ * (POST /api/admin/db-reconnect), sin reiniciar la instancia ni perder el pool actual si el destino falla.
+ */
+async function adminDbReconnectHandler(req, res, next) {
+    try {
+        const database = require('./database');
+        const body = req.body || {};
+        const result = await database.reconnectPool({
+            connectionString: body.connectionString,
+            persist: body.persist,
+            resetToEnv: body.resetToEnv,
+            drainTime: body.drainTime
+        });
+
+        res.status(200).json({
+            ...result,
+            message: result.resetToEnv
+                ? 'Pool reconectado restaurando CONNECTIONSTRING desde .env'
+                : 'Pool de base de datos reconectado exitosamente',
+            timestamp: new Date().toISOString()
+        });
+    } catch (err) {
+        next(err);
+    }
+}
+
 module.exports = {
     adminAuthMiddleware,
     verifyKeyHandler,
     adminHealthHandler,
     adminPoolStatusHandler,
+    adminDbReconnectHandler,
     statusHandler,
     extractKeyFromRequest,
     valuesMatch

@@ -48,8 +48,8 @@ function normalizeParamName(str) {
         s = s.slice(1);
     } else if (/^[vp]id/i.test(s)) {
         s = s.slice(1);
-    } else if (/^v[a-z]/i.test(s) && (s === s.toLowerCase() || s === s.toUpperCase())) {
-        if (!/^(valor|vto|venc|vig|verif|varchar|var)/i.test(s)) {
+    } else if (/^v[a-z]/i.test(s)) {
+        if (!/^(valor|vto|venc|vig|verif|version|varchar|var|vincul|vacac|visible)/i.test(s)) {
             s = s.slice(1);
         }
     }
@@ -373,15 +373,78 @@ function getSQLbinds(context, sp) {
     return binds;
 }
 
+function parseNumericOutValue(v) {
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+    if (typeof v === 'string') {
+        const trimmed = v.trim();
+        if (trimmed !== '' && /^-?\d+(\.\d+)?$/.test(trimmed)) {
+            return Number(trimmed);
+        }
+    }
+    return null;
+}
+
+function isSuccessMessage(text) {
+    if (text === undefined || text === null) return true;
+    const raw = String(text).trim();
+    if (!raw) return true;
+
+    const norm = raw
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    if (/\b(error|ora-\d+|fall[oa]|no se pudo|no existe|invalid[oa]|rechazad[oa]|denegad[oa]|excepcion|imposible|duplicad[oa]|incorrect[oa])\b/.test(norm)) {
+        return false;
+    }
+
+    const strippedPunct = norm.replace(/[.!?;:]+$/g, '').trim();
+    if ([
+        'ok',
+        'exito',
+        'exitoso',
+        'exitosa',
+        'success',
+        'correcto',
+        'correcta',
+        'aceptado',
+        'aprobado',
+        'procesado',
+        'completado',
+        'finalizado'
+    ].includes(strippedPunct)) {
+        return true;
+    }
+
+    return /\b(con exito|exitosamente|exitos[oa]|correctamente|sin errores|operacion realizada|proceso finalizado|realizada? con exito|satisfactoriamente)\b/.test(norm);
+}
+
 function detectSpError(outBinds) {
     if (!outBinds || typeof outBinds !== 'object') return null;
 
-    let errorCode = null;
-    let errorMessage = null;
+    let hasSalidaField = false;
+    let salidaVal;
+    let hasErrorField = false;
+    let errorFieldVal;
+    let msgText = null;
 
     for (const [k, v] of Object.entries(outBinds)) {
         const lower = k.toLowerCase().replace(/[^a-z0-9]/g, '');
-        // Detectar código de error (valorerror, verror, error, etc.)
+
+        if (
+            lower === 'valorsalida' ||
+            lower === 'vsalida' ||
+            lower === 'pvalorsalida' ||
+            lower === 'psalida' ||
+            lower === 'salida'
+        ) {
+            hasSalidaField = true;
+            salidaVal = v;
+            continue;
+        }
+
         if (
             lower === 'valorerror' ||
             lower === 'verror' ||
@@ -392,31 +455,96 @@ function detectSpError(outBinds) {
             lower === 'coderror' ||
             (lower.includes('error') && !lower.includes('msg') && !lower.includes('mensaje'))
         ) {
-            const num = Number(v);
-            if (!isNaN(num) && num !== 0) {
-                errorCode = num;
-            } else if (typeof v === 'string' && v.trim() !== '' && v.trim() !== '0') {
-                errorCode = v.trim();
-            }
+            hasErrorField = true;
+            errorFieldVal = v;
+            continue;
         }
-        // Detectar mensaje de error
+
         if (
             lower.includes('msg') ||
             lower.includes('mensaje') ||
             lower.includes('desc')
         ) {
             if (typeof v === 'string' && v.trim() !== '') {
-                errorMessage = v.trim();
+                msgText = v.trim();
             }
         }
     }
 
-    if (errorCode !== null || errorMessage !== null) {
+    const salidaNum = hasSalidaField ? parseNumericOutValue(salidaVal) : null;
+    const errorFieldNum = hasErrorField ? parseNumericOutValue(errorFieldVal) : null;
+    const errorFieldText = (hasErrorField && errorFieldNum === null && typeof errorFieldVal === 'string' && errorFieldVal.trim() !== '')
+        ? errorFieldVal.trim()
+        : null;
+
+    // Caso 1: SPs clásicos donde ValorError / vError es un código numérico (0 = éxito, != 0 = error)
+    // y ValorSalida / vSalida es un ID insertado/afectado (opcionalmente con vErrorMsg).
+    if (errorFieldNum !== null) {
+        if (errorFieldNum !== 0) {
+            return {
+                code: errorFieldNum,
+                message: msgText || 'Error en la ejecución del procedimiento',
+                status: errorFieldNum < 0 ? 500 : 400
+            };
+        }
+        if (msgText && !isSuccessMessage(msgText)) {
+            return {
+                code: null,
+                message: msgText,
+                status: 400
+            };
+        }
+        return null;
+    }
+
+    // Caso 2: SPs donde ValorSalida es el código numérico (0 = éxito, != 0 = error)
+    // y ValorError (o VmsgError / VmensajeError sin ValorError) contiene el mensaje descriptivo en texto.
+    if (salidaNum !== null) {
+        const textMsg = errorFieldText || msgText;
+        if (textMsg !== null) {
+            if (salidaNum === 0) {
+                if (isSuccessMessage(textMsg)) {
+                    return null;
+                }
+                return {
+                    code: 0,
+                    message: textMsg,
+                    status: 400
+                };
+            }
+            return {
+                code: salidaNum,
+                message: textMsg,
+                status: 400
+            };
+        }
+        // Sin mensaje de error ni código numérico de error -> éxito (cubre ValorSalida=ID o ValorSalida=0 con ValorError vacío)
+        return null;
+    }
+
+    // Caso 3: Sin ValorSalida numérico, pero con texto de error en ValorError o msgError
+    if (errorFieldText !== null) {
+        if (isSuccessMessage(errorFieldText)) {
+            return null;
+        }
         return {
-            code: errorCode,
-            message: errorMessage || 'Error en la ejecución del procedimiento'
+            code: errorFieldText,
+            message: errorFieldText,
+            status: 400
         };
     }
+
+    if (msgText !== null) {
+        if (isSuccessMessage(msgText)) {
+            return null;
+        }
+        return {
+            code: null,
+            message: msgText,
+            status: 400
+        };
+    }
+
     return null;
 }
 
@@ -441,7 +569,7 @@ async function execStoreProcedure(context, sp) {
     const spError = detectSpError(result.outBinds);
     let httpStatus = 200;
     if (spError) {
-        httpStatus = (typeof spError.code === 'number' && spError.code < 0) ? 500 : 400;
+        httpStatus = spError.status || ((typeof spError.code === 'number' && spError.code < 0) ? 500 : 400);
     }
 
     const response = {

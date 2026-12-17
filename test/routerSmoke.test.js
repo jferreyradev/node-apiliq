@@ -596,5 +596,73 @@ test('Router responde catálogos de mappers y rutas de error sin base de datos',
             else delete process.env.ADMIN_ACCESS_KEY;
         }
     });
+
+    await t.test('POST /api/sp/fn_bloquearCtaBco responde 200 con ValorSalida="0" + texto de éxito y 400 con ValorSalida="2"', async () => {
+        const database = require('../services/database');
+        const procedureCatalog = require('../services/procedureCatalog');
+        const origSimpleExecute = database.simpleExecute;
+
+        procedureCatalog.clearCache();
+        procedureCatalog._spCache.set('fn_bloquearCtaBco', {
+            sp_name: 'MOD_FUNCIONES.BLOQUEAR_CTA_BCO',
+            in_param: ['vIDREP', 'Vorden', 'Vtipoliq', 'Vnroadi', 'Vperiodo', 'Vvto', 'Vesley'],
+            out_param: ['ValorSalida', 'ValorError']
+        });
+
+        try {
+            // 1. Caso éxito: ValorSalida = "0", ValorError = "Operación realizada con éxito."
+            database.simpleExecute = async () => ({
+                outBinds: { ValorSalida: '0', ValorError: 'Operación realizada con éxito.' }
+            });
+            const resOk = await executeRequest({
+                method: 'POST',
+                url: '/api/sp/fn_bloquearCtaBco',
+                body: {
+                    vIDREP: '0',
+                    Vorden: '100',
+                    Vtipoliq: '1',
+                    Vnroadi: '0',
+                    Vperiodo: '01/11/2026',
+                    Vvto: '01/11/2026',
+                    Vesley: '0'
+                }
+            });
+            assert.equal(resOk.statusCode, 200);
+            const dataOk = JSON.parse(resOk.body);
+            assert.equal(dataOk.status, 200);
+            assert.equal(dataOk.error, undefined);
+            assert.equal(dataOk.errorCode, undefined);
+            assert.deepEqual(dataOk.out, { ValorSalida: '0', ValorError: 'Operación realizada con éxito.' });
+            assert.equal(dataOk.params.vIDREP, 0);
+            assert.equal(dataOk.params.Vnroadi, 0);
+            assert.equal(dataOk.params.Vesley, 0);
+
+            // 2. Caso error negocio: ValorSalida = "2", ValorError = mensaje real
+            database.simpleExecute = async () => ({
+                outBinds: { ValorSalida: '2', ValorError: 'No existe acreditación para el cargo indicado' }
+            });
+            const resErr = await executeRequest({
+                method: 'POST',
+                url: '/api/sp/fn_bloquearCtaBco',
+                body: {
+                    vIDREP: 1,
+                    Vorden: 100,
+                    Vtipoliq: 1,
+                    Vnroadi: 0,
+                    Vperiodo: '01/11/2026',
+                    Vvto: '01/11/2026',
+                    Vesley: 0
+                }
+            });
+            assert.equal(resErr.statusCode, 400);
+            const dataErr = JSON.parse(resErr.body);
+            assert.equal(dataErr.status, 400);
+            assert.equal(dataErr.errorCode, 2);
+            assert.equal(dataErr.error, 'No existe acreditación para el cargo indicado');
+        } finally {
+            database.simpleExecute = origSimpleExecute;
+            procedureCatalog.clearCache();
+        }
+    });
 });
 

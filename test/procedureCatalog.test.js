@@ -405,6 +405,137 @@ test('procedureCatalog resuelve procedimientos y funciones', async (t) => {
         assert.strictEqual(spapi.normalizeParamName('vVALOR'), 'valor');
         assert.strictEqual(spapi.normalizeParamName('ValorFijo'), 'valorfijo');
         assert.strictEqual(spapi.normalizeParamName('vVALORFIJO'), 'valorfijo');
+        assert.strictEqual(spapi.normalizeParamName('Vesley'), 'esley');
+        assert.strictEqual(spapi.normalizeParamName('Vnroadi'), 'nroadi');
+        assert.strictEqual(spapi.normalizeParamName('Vorden'), 'orden');
+        assert.strictEqual(spapi.normalizeParamName('Vtipoliq'), 'tipoliq');
+        assert.strictEqual(spapi.normalizeParamName('Vperiodo'), 'periodo');
+        assert.strictEqual(spapi.normalizeParamName('Vvto'), 'vto');
+    });
+
+    await t.test('detectSpError y execStoreProcedure manejan ValorSalida (código) + ValorError/VmsgError (texto) y SPs clásicos', async () => {
+        const spapi = require('../db_apis/sp');
+        const database = require('../services/database');
+        const origSimpleExecute = database.simpleExecute;
+
+        // 1. ValorSalida = "0" + ValorError = texto de éxito -> null (HTTP 200)
+        assert.strictEqual(
+            spapi.detectSpError({ ValorSalida: '0', ValorError: 'Operación realizada con éxito.' }),
+            null
+        );
+        assert.strictEqual(
+            spapi.detectSpError({ ValorSalida: 0, ValorError: 'OK' }),
+            null
+        );
+        assert.strictEqual(
+            spapi.detectSpError({ ValorSalida: '0', ValorError: 'Éxito' }),
+            null
+        );
+        assert.strictEqual(
+            spapi.detectSpError({ ValorSalida: '0', ValorError: '' }),
+            null
+        );
+        assert.strictEqual(
+            spapi.detectSpError({ ValorSalida: '0', VmsgError: 'Operación realizada con éxito.' }),
+            null
+        );
+
+        // 2. ValorSalida != 0 + ValorError/VmsgError texto -> HTTP 400 con errorCode numérico y mensaje real
+        const err2 = spapi.detectSpError({
+            ValorSalida: '2',
+            ValorError: 'No existe acreditación para el cargo indicado'
+        });
+        assert.ok(err2);
+        assert.strictEqual(err2.code, 2);
+        assert.strictEqual(err2.message, 'No existe acreditación para el cargo indicado');
+        assert.strictEqual(err2.status, 400);
+
+        const errNeg = spapi.detectSpError({
+            ValorSalida: '-1',
+            ValorError: 'La cuenta ya se encuentra bloqueada'
+        });
+        assert.ok(errNeg);
+        assert.strictEqual(errNeg.code, -1);
+        assert.strictEqual(errNeg.message, 'La cuenta ya se encuentra bloqueada');
+        assert.strictEqual(errNeg.status, 400);
+
+        const errVmsg = spapi.detectSpError({
+            ValorSalida: '3',
+            VmsgError: 'DNI no encontrado'
+        });
+        assert.ok(errVmsg);
+        assert.strictEqual(errVmsg.code, 3);
+        assert.strictEqual(errVmsg.message, 'DNI no encontrado');
+        assert.strictEqual(errVmsg.status, 400);
+
+        // 3. SPs clásicos (vError numérico + vSalida ID + vErrorMsg) mantienen comportamiento intacto
+        assert.strictEqual(
+            spapi.detectSpError({ vError: 0, vSalida: 123 }),
+            null
+        );
+        assert.strictEqual(
+            spapi.detectSpError({ ValorSalida: '153', ValorError: '0', vErrorMsg: '' }),
+            null
+        );
+        const classicErr = spapi.detectSpError({ vError: 5, vErrorMsg: 'Error de negocio' });
+        assert.ok(classicErr);
+        assert.strictEqual(classicErr.code, 5);
+        assert.strictEqual(classicErr.message, 'Error de negocio');
+        assert.strictEqual(classicErr.status, 400);
+
+        const classicDbErr = spapi.detectSpError({ ValorSalida: '0', ValorError: '-1', vErrorMsg: 'ORA-00001' });
+        assert.ok(classicDbErr);
+        assert.strictEqual(classicDbErr.code, -1);
+        assert.strictEqual(classicDbErr.status, 500);
+
+        // 4. execStoreProcedure completo para fn_bloquearCtaBco (binding de 0/"0" + evaluación de out)
+        const bloquearCfg = {
+            sp_name: 'MOD_FUNCIONES.BLOQUEAR_CTA_BCO',
+            in_param: ['vIDREP', 'Vorden', 'Vtipoliq', 'Vnroadi', 'Vperiodo', 'Vvto', 'Vesley'],
+            out_param: ['ValorSalida', 'ValorError']
+        };
+
+        try {
+            database.simpleExecute = async () => ({
+                outBinds: { ValorSalida: '0', ValorError: 'Operación realizada con éxito.' }
+            });
+            const okRes = await spapi.execStoreProcedure({
+                vIDREP: '0',
+                Orden: '10',
+                TipoLiq: '1',
+                NroAdi: '0',
+                Periodo: '01/11/2026',
+                Vto: '01/11/2026',
+                EsLey: '0'
+            }, bloquearCfg);
+            assert.strictEqual(okRes.status, 200);
+            assert.strictEqual(okRes.error, undefined);
+            assert.strictEqual(okRes.errorCode, undefined);
+            assert.deepStrictEqual(okRes.out, { ValorSalida: '0', ValorError: 'Operación realizada con éxito.' });
+            assert.strictEqual(okRes.params.vIDREP, 0);
+            assert.strictEqual(okRes.params.Vorden, 10);
+            assert.strictEqual(okRes.params.Vtipoliq, 1);
+            assert.strictEqual(okRes.params.Vnroadi, 0);
+            assert.strictEqual(okRes.params.Vesley, 0);
+
+            database.simpleExecute = async () => ({
+                outBinds: { ValorSalida: '2', ValorError: 'No existe acreditación para el cargo indicado' }
+            });
+            const failRes = await spapi.execStoreProcedure({
+                vIDREP: 1,
+                Vorden: 10,
+                Vtipoliq: 1,
+                Vnroadi: 0,
+                Vperiodo: '01/11/2026',
+                Vvto: '01/11/2026',
+                Vesley: 0
+            }, bloquearCfg);
+            assert.strictEqual(failRes.status, 400);
+            assert.strictEqual(failRes.errorCode, 2);
+            assert.strictEqual(failRes.error, 'No existe acreditación para el cargo indicado');
+        } finally {
+            database.simpleExecute = origSimpleExecute;
+        }
     });
 });
 
